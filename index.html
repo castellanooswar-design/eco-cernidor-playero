@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Eco-Cernidor Playero - Desarrollado por: Oswar Castellano</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background-color: #121c26;
+      color: #ffffff;
+      font-family: Arial, Helvetica, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 12px;
+    }
+    h1 {
+      font-size: 1.35rem;
+      color: #ffd700;
+      margin-bottom: 10px;
+      text-align: center;
+      letter-spacing: 0.5px;
+    }
+    .canvas-wrapper {
+      width: 100%;
+      max-width: 900px;
+      border: 3px solid #2b3e50;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      background: #87ceeb;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    .controles-info {
+      margin-top: 10px;
+      font-size: 0.9rem;
+      color: #b8d4e8;
+      text-align: center;
+      max-width: 900px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <h1>Eco-Cernidor Playero &mdash; Desarrollado por: Oswar Castellano</h1>
+
+  <div class="canvas-wrapper">
+    <canvas id="juegoCanvas" width="900" height="600"></canvas>
+  </div>
+
+  <p class="controles-info">
+    <strong>Controles:</strong> Haz clic (o toca) en la arena para mover el robot &bull; Haz clics seguidos sobre el robot o mantén <strong>ESPACIO</strong> para cernir la arena &bull; Lleva los residuos a la tolva del camión.
+  </p>
+
+  <script>
+    const canvas = document.getElementById("juegoCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const ANCHO = 900;
+    const ALTO = 600;
+
+    // --- CARGA DE RECURSOS (IMÁGENES) ---
+    function cargarImagen(rutas, callback) {
+      let indice = 0;
+      const img = new Image();
+      img.onload = () => callback(img, true);
+      img.onerror = () => {
+        indice++;
+        if (indice < rutas.length) {
+          img.src = rutas[indice];
+        } else {
+          callback(null, false);
+        }
+      };
+      img.src = rutas[indice];
+    }
+
+    const recursos = {
+      playa: { img: null, ok: false },
+      robot: { img: null, ok: false },
+      camion: { img: null, ok: false },
+      lata: { img: null, ok: false },
+      bolsa: { img: null, ok: false },
+      botella: { img: null, ok: false }
+    };
+
+    cargarImagen(["playa.jpg", "playa.png"], (img, ok) => { recursos.playa = { img, ok }; });
+    cargarImagen(["robot.png"], (img, ok) => { recursos.robot = { img, ok }; });
+    cargarImagen(["camion.png"], (img, ok) => { recursos.camion = { img, ok }; });
+    cargarImagen(["lata.png"], (img, ok) => { recursos.lata = { img, ok }; });
+    cargarImagen(["bolsa.png"], (img, ok) => { recursos.bolsa = { img, ok }; });
+    cargarImagen(["botella.png"], (img, ok) => { recursos.botella = { img, ok }; });
+
+    // --- ESTADO DEL TECLADO ---
+    const teclas = {};
+    window.addEventListener("keydown", (e) => {
+      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.code)) {
+        e.preventDefault();
+      }
+      teclas[e.code] = true;
+
+      if (e.code === "KeyR" && juegoTerminado) {
+        reiniciarJuego();
+      }
+    });
+    window.addEventListener("keyup", (e) => {
+      teclas[e.code] = false;
+    });
+
+    // --- UTILIDADES DE COLISIÓN ---
+    function colisionan(r1, r2) {
+      return (
+        r1.x < r2.x + r2.w &&
+        r1.x + r1.w > r2.x &&
+        r1.y < r2.y + r2.h &&
+        r1.y + r1.h > r2.y
+      );
+    }
+
+    // --- CLASE ROBOT ---
+    class Robot {
+      constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.velocidad = 5;
+        this.ancho = 100;
+        this.alto = 118;
+        this.mirandoIzquierda = true;
+        this.destino = null;
+
+        this.arenaEnMalla = 0;
+        this.residuosPendientes = [];
+        this.cestaBasura = [];
+        this.capacidadMaxima = 6;
+        this.vibrando = false;
+        this.impulsoClic = 0;
+      }
+
+      fijarDestino(posX, posY) {
+        const destX = Math.max(10, Math.min(ANCHO - this.ancho - 10, posX - this.ancho / 2));
+        const destY = Math.max(285, Math.min(ALTO - this.alto - 10, posY - this.alto + 20));
+        this.destino = { x: destX, y: destY };
+      }
+
+      contienePunto(px, py) {
+        return (
+          px >= this.x &&
+          px <= this.x + this.ancho &&
+          py >= this.y &&
+          py <= this.y + this.alto
+        );
+      }
+
+      cernirPorClic() {
+        if (this.arenaEnMalla > 0) {
+          this.arenaEnMalla = Math.max(0, this.arenaEnMalla - 16);
+          this.impulsoClic = 8;
+          this.destino = null;
+          this.verificarFinCernido();
+          return true;
+        }
+        return false;
+      }
+
+      verificarFinCernido() {
+        if (this.arenaEnMalla === 0 && this.residuosPendientes.length > 0) {
+          const espacioLibre = this.capacidadMaxima - this.cestaBasura.length;
+          const transferidos = this.residuosPendientes.slice(0, espacioLibre);
+          this.cestaBasura.push(...transferidos);
+          this.residuosPendientes = [];
+        }
+      }
+
+      mover() {
+        this.vibrando = false;
+
+        // Cernido con barra espaciadora
+        if (teclas["Space"] && this.arenaEnMalla > 0) {
+          this.vibrando = true;
+          this.arenaEnMalla = Math.max(0, this.arenaEnMalla - 1.8);
+          this.verificarFinCernido();
+          return;
+        }
+
+        // Cernido activo por clics sobre el robot
+        if (this.impulsoClic > 0) {
+          this.vibrando = true;
+          this.impulsoClic--;
+          return;
+        }
+
+        // Movimiento con teclado
+        let movTeclado = false;
+        if (teclas["ArrowLeft"] || teclas["KeyA"]) {
+          this.x -= this.velocidad;
+          movTeclado = true;
+          this.mirandoIzquierda = true;
+        }
+        if (teclas["ArrowRight"] || teclas["KeyD"]) {
+          this.x += this.velocidad;
+          movTeclado = true;
+          this.mirandoIzquierda = false;
+        }
+        if (teclas["ArrowUp"] || teclas["KeyW"]) {
+          this.y -= this.velocidad;
+          movTeclado = true;
+        }
+        if (teclas["ArrowDown"] || teclas["KeyS"]) {
+          this.y += this.velocidad;
+          movTeclado = true;
+        }
+
+        if (movTeclado) {
+          this.destino = null;
+        } else if (this.destino !== null) {
+          const dx = this.destino.x - this.x;
+          const dy = this.destino.y - this.y;
+          const dist = Math.hypot(dx, dy);
+
+          if (dist <= this.velocidad) {
+            this.x = this.destino.x;
+            this.y = this.destino.y;
+            this.destino = null;
+          } else {
+            this.x += (dx / dist) * this.velocidad;
+            this.y += (dy / dist) * this.velocidad;
+            if (dx < -1) this.mirandoIzquierda = true;
+            else if (dx > 1) this.mirandoIzquierda = false;
+          }
+        }
+
+        this.x = Math.max(10, Math.min(ANCHO - this.ancho - 10, this.x));
+        this.y = Math.max(285, Math.min(ALTO - this.alto - 10, this.y));
+      }
+
+      getRect() {
+        return {
+          x: this.x,
+          y: this.y + 40,
+          w: this.ancho,
+          h: this.alto - 40
+        };
+      }
+
+      dibujar() {
+        // Marcador de destino por clic
+        if (this.destino !== null) {
+          const cx = this.destino.x + this.ancho / 2;
+          const cy = this.destino.y + this.alto - 15;
+          ctx.strokeStyle = "#2ecc71";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, 14, 6, 0, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = "#2ecc71";
+          ctx.beginPath();
+          ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const offsetX = this.vibrando ? (Math.random() * 8 - 4) : 0;
+        const drawX = Math.round(this.x + offsetX);
+        const drawY = Math.round(this.y);
+
+        if (recursos.robot.ok) {
+          ctx.save();
+          if (!this.mirandoIzquierda) {
+            ctx.translate(drawX + this.ancho, drawY);
+            ctx.scale(-1, 1);
+            ctx.drawImage(recursos.robot.img, 0, 0, this.ancho, this.alto);
+          } else {
+            ctx.drawImage(recursos.robot.img, drawX, drawY, this.ancho, this.alto);
+          }
+          ctx.restore();
+        } else {
+          ctx.fillStyle = "#32c832";
+          ctx.fillRect(drawX, drawY, this.ancho, this.alto);
+        }
+
+        // Barra de arena pendiente por cernir
+        if (this.arenaEnMalla > 0) {
+          ctx.fillStyle = "#141414";
+          ctx.fillRect(drawX + 10, drawY - 18, 80, 12);
+          const anchoBarra = (this.arenaEnMalla / 100) * 76;
+          ctx.fillStyle = "#ffd700";
+          ctx.fillRect(drawX + 12, drawY - 16, anchoBarra, 8);
+        }
+      }
+    }
+
+    // --- CLASE CAMIÓN ---
+    class CamionReciclaje {
+      constructor(x, y) {
+        this.xInicial = x;
+        this.x = x;
+        this.y = y;
+        this.ancho = 210;
+        this.alto = 115;
+        this.saliendo = false;
+        this.velocidadSalida = 4;
+      }
+
+      iniciarSalida() {
+        this.saliendo = true;
+      }
+
+      reiniciarPosicion() {
+        this.x = this.xInicial;
+        this.saliendo = false;
+      }
+
+      actualizar() {
+        if (this.saliendo) {
+          this.x -= this.velocidadSalida;
+          if (this.x + this.ancho < -20) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      getRect() {
+        return {
+          x: this.x + 110,
+          y: this.y + 10,
+          w: 100,
+          h: this.alto - 10
+        };
+      }
+
+      dibujar() {
+        if (recursos.camion.ok) {
+          ctx.drawImage(recursos.camion.img, this.x, this.y, this.ancho, this.alto);
+        } else {
+          ctx.fillStyle = "#2e7d32";
+          ctx.fillRect(this.x, this.y, this.ancho, this.alto);
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = 3;
+          ctx.strokeRect(this.x, this.y, this.ancho, this.alto);
+        }
+      }
+    }
+
+    // --- CLASE RESIDUO ---
+    const TIPOS_RESIDUOS = [
+      { nombre: "Lata", clave: "lata", ancho: 34, alto: 34, pts: 50, color: "#c0c0c0" },
+      { nombre: "Bolsa de plástico", clave: "bolsa", ancho: 38, alto: 38, pts: 75, color: "#ffffff" },
+      { nombre: "Botella de plástico", clave: "botella", ancho: 42, alto: 30, pts: 60, color: "#64c8ff" }
+    ];
+
+    class Residuo {
+      constructor() {
+        const datos = TIPOS_RESIDUOS[Math.floor(Math.random() * TIPOS_RESIDUOS.length)];
+        this.nombre = datos.nombre;
+        this.clave = datos.clave;
+        this.w = datos.ancho;
+        this.h = datos.alto;
+        this.pts = datos.pts;
+        this.color = datos.color;
+        this.x = Math.floor(Math.random() * (ANCHO - 340)) + 280;
+        this.y = Math.floor(Math.random() * (ALTO - 370)) + 310;
+      }
+
+      getRect() {
+        return { x: this.x, y: this.y, w: this.w, h: this.h };
+      }
+
+      dibujar() {
+        // Montículo de arena
+        ctx.fillStyle = "#d2b48c";
+        ctx.beginPath();
+        ctx.ellipse(this.x + this.w / 2, this.y + this.h - 2, (this.w + 12) / 2, 6, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const rec = recursos[this.clave];
+        if (rec && rec.ok) {
+          ctx.drawImage(rec.img, this.x, this.y, this.w, this.h);
+        } else {
+          ctx.fillStyle = this.color;
+          ctx.fillRect(this.x, this.y, this.w, this.h);
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(this.x, this.y, this.w, this.h);
+        }
+      }
+    }
+
+    // --- VARIABLES PRINCIPALES DEL JUEGO ---
+    let robot = new Robot(450, 400);
+    let camion = new CamionReciclaje(20, 310);
+    let residuos = Array.from({ length: 8 }, () => new Residuo());
+    let particulasArena = [];
+
+    let nivelActual = 1;
+    const maxNiveles = 5;
+    let puntosNivel = 0;
+    const metaNivel = 500;
+    let puntajeTotal = 0;
+    let nivelesCompletados = 0;
+
+    let transicionNivel = false;
+    let juegoTerminado = false;
+    let mensajeEstado = "Nivel 1: Haz clic para moverte; pulsa ESPACIO o haz clics sobre el carro para cernir.";
+
+    function reiniciarJuego() {
+      nivelActual = 1;
+      puntosNivel = 0;
+      puntajeTotal = 0;
+      nivelesCompletados = 0;
+      juegoTerminado = false;
+      transicionNivel = false;
+      robot = new Robot(450, 400);
+      camion.reiniciarPosicion();
+      residuos = Array.from({ length: 8 }, () => new Residuo());
+      particulasArena = [];
+      mensajeEstado = "Nivel 1: ¡Comienza una nueva jornada de limpieza!";
+    }
+
+    // --- EVENTOS DE RATÓN / TÁCTIL ---
+    canvas.addEventListener("pointerdown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = ANCHO / rect.width;
+      const scaleY = ALTO / rect.height;
+      const mx = (e.clientX - rect.left) * scaleX;
+      const my = (e.clientY - rect.top) * scaleY;
+
+      if (juegoTerminado) {
+        reiniciarJuego();
+        return;
+      }
+
+      if (!transicionNivel && my > 75) {
+        if (robot.contienePunto(mx, my) && robot.arenaEnMalla > 0) {
+          robot.cernirPorClic();
+          if (robot.arenaEnMalla === 0) {
+            mensajeEstado = "¡Arena cernida! Lleva los residuos al camión.";
+          }
+        } else {
+          robot.fijarDestino(mx, my);
+        }
+      }
+    });
+
+    // --- BUCLE PRINCIPAL ---
+    function actualizar() {
+      if (!transicionNivel && !juegoTerminado) {
+        robot.mover();
+
+        // Generar partículas de arena al cernir
+        if (robot.vibrando) {
+          for (let i = 0; i < 4; i++) {
+            particulasArena.push({
+              x: robot.x + 20 + Math.random() * (robot.ancho - 40),
+              y: robot.y + 45,
+              vida: Math.floor(Math.random() * 15) + 15
+            });
+          }
+        }
+
+        // Recolección de residuos
+        for (let i = residuos.length - 1; i >= 0; i--) {
+          const r = residuos[i];
+          if (colisionan(robot.getRect(), r.getRect())) {
+            const totalCargado = robot.cestaBasura.length + robot.residuosPendientes.length;
+            if (totalCargado < robot.capacidadMaxima) {
+              robot.residuosPendientes.push(r);
+              robot.arenaEnMalla = Math.min(100, robot.arenaEnMalla + 45);
+              residuos.splice(i, 1);
+              mensajeEstado = `¡${r.nombre} recogida! Haz clics sobre el carro o usa ESPACIO para cernir.`;
+            } else {
+              mensajeEstado = "¡Cesta llena! Ve a la tolva del camión para vaciarla.";
+            }
+          }
+        }
+
+        // Entrega en el camión
+        if (colisionan(robot.getRect(), camion.getRect())) {
+          if (robot.arenaEnMalla > 0) {
+            mensajeEstado = "¡Cierne primero la arena (clics sobre el carro o ESPACIO)!";
+          } else if (robot.cestaBasura.length > 0) {
+            const ganados = robot.cestaBasura.reduce((acc, item) => acc + item.pts, 0);
+            puntosNivel += ganados;
+            puntajeTotal += ganados;
+            const cantidad = robot.cestaBasura.length;
+            robot.cestaBasura = [];
+            mensajeEstado = `¡Depositados ${cantidad} residuos! +${ganados} pts.`;
+
+            if (puntosNivel >= metaNivel) {
+              puntosNivel = metaNivel;
+              nivelesCompletados++;
+              transicionNivel = true;
+              robot.destino = null;
+              camion.iniciarSalida();
+              if (nivelActual === maxNiveles) {
+                residuos = [];
+                robot.residuosPendientes = [];
+                robot.arenaEnMalla = 0;
+              }
+              mensajeEstado = `¡Meta de ${metaNivel} pts lograda! El camión lleva la carga a reciclar.`;
+            }
+          }
+        }
+
+        // Reponer basura
+        const cantidadObjetivo = 6 + nivelActual;
+        if (residuos.length < cantidadObjetivo && Math.random() < (0.02 + nivelActual * 0.005)) {
+          residuos.push(new Residuo());
+        }
+      } else if (transicionNivel) {
+        const terminoSalida = camion.actualizar();
+        if (terminoSalida) {
+          if (nivelActual < maxNiveles) {
+            nivelActual++;
+            puntosNivel = 0;
+            transicionNivel = false;
+            camion.reiniciarPosicion();
+            residuos = Array.from({ length: 7 + nivelActual }, () => new Residuo());
+            mensajeEstado = `Nivel ${nivelActual}: ¡Nuevo camión listo! Alcanza 500 puntos.`;
+          } else {
+            transicionNivel = false;
+            juegoTerminado = true;
+            residuos = [];
+            mensajeEstado = "¡PLAYA COMPLETAMENTE LIMPIA! Haz clic o presiona R para volver a jugar.";
+          }
+        }
+      }
+
+      // Actualizar partículas de arena
+      for (let i = particulasArena.length - 1; i >= 0; i--) {
+        particulasArena[i].y += 4;
+        particulasArena[i].vida--;
+        if (particulasArena[i].vida <= 0) {
+          particulasArena.splice(i, 1);
+        }
+      }
+    }
+
+    function dibujarRectanguloRedondeado(x, y, w, h, radio, colorRelleno, colorBorde, grosorBorde) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, radio);
+      ctx.fillStyle = colorRelleno;
+      ctx.fill();
+      if (colorBorde) {
+        ctx.strokeStyle = colorBorde;
+        ctx.lineWidth = grosorBorde;
+        ctx.stroke();
+      }
+    }
+
+    function dibujar() {
+      // Fondo
+      if (recursos.playa.ok) {
+        ctx.drawImage(recursos.playa.img, 0, 0, ANCHO, ALTO);
+      } else {
+        ctx.fillStyle = "#87ceeb";
+        ctx.fillRect(0, 0, ANCHO, 140);
+        ctx.fillStyle = "#0077be";
+        ctx.fillRect(0, 140, ANCHO, 110);
+        ctx.fillStyle = "#eed6af";
+        ctx.fillRect(0, 250, ANCHO, ALTO - 250);
+      }
+
+      // Camión
+      if (!juegoTerminado) {
+        camion.dibujar();
+      }
+
+      // Residuos
+      for (const r of residuos) {
+        r.dibujar();
+      }
+
+      // Robot
+      robot.dibujar();
+
+      // Partículas de arena
+      ctx.fillStyle = "#d2b48c";
+      for (const p of particulasArena) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // HUD Superior
+      ctx.fillStyle = "rgba(20, 30, 40, 0.88)";
+      ctx.fillRect(0, 0, ANCHO, 75);
+
+      ctx.textBaseline = "top";
+      ctx.font = "bold 24px Arial";
+      ctx.fillStyle = "#ffd700";
+      ctx.fillText(`Nivel ${nivelActual}/${maxNiveles}`, 15, 10);
+
+      ctx.font = "bold 17px Arial";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(`Progreso: ${puntosNivel}/${metaNivel} pts`, 165, 14);
+
+      ctx.fillStyle = "#c8e6ff";
+      ctx.fillText(
+        `Cesta: ${robot.cestaBasura.length}/${robot.capacidadMaxima} | Sin cernir: ${robot.residuosPendientes.length}`,
+        380,
+        14
+      );
+
+      ctx.fillStyle = "#b4ffb4";
+      ctx.fillText(mensajeEstado, 15, 46);
+
+      // Mini-camiones de labores completadas arriba a la derecha
+      for (let i = 0; i < nivelesCompletados; i++) {
+        const posX = ANCHO - 55 - i * 48;
+        if (recursos.camion.ok) {
+          ctx.drawImage(recursos.camion.img, posX, 12, 44, 24);
+        } else {
+          ctx.fillStyle = "#2e7d32";
+          ctx.fillRect(posX, 12, 40, 22);
+        }
+      }
+
+      // Cartel de Nivel Completado
+      if (transicionNivel) {
+        dibujarRectanguloRedondeado(
+          ANCHO / 2 - 260,
+          95,
+          520,
+          105,
+          12,
+          "rgba(20, 35, 50, 0.86)",
+          "#ffd700",
+          4
+        );
+        ctx.textAlign = "center";
+        ctx.font = "bold 36px Arial";
+        ctx.fillStyle = "#ffd700";
+        ctx.fillText(`¡NIVEL ${nivelActual} COMPLETADO!`, ANCHO / 2, 110);
+
+        ctx.font = "bold 17px Arial";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText("Camión despachado hacia la planta de reciclaje...", ANCHO / 2, 160);
+        ctx.textAlign = "left";
+      }
+
+      // Cartel final de Misión Cumplida
+      if (juegoTerminado) {
+        dibujarRectanguloRedondeado(
+          ANCHO / 2 - 290,
+          90,
+          580,
+          130,
+          12,
+          "rgba(15, 45, 25, 0.90)",
+          "#2ecc71",
+          4
+        );
+        ctx.textAlign = "center";
+        ctx.font = "bold 36px Arial";
+        ctx.fillStyle = "#2ecc71";
+        ctx.fillText("¡PLAYA TOTALMENTE LIMPIA!", ANCHO / 2, 104);
+
+        ctx.font = "bold 18px Arial";
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(`Completaste los 5 niveles (${puntajeTotal} pts totales)`, ANCHO / 2, 152);
+
+        ctx.fillStyle = "#ffd700";
+        ctx.fillText("Haz clic en la pantalla o presiona R para reiniciar", ANCHO / 2, 182);
+        ctx.textAlign = "left";
+      }
+    }
+
+    // Bucle a 60 FPS constantes
+    let ultimoTiempo = 0;
+    const intervaloFPS = 1000 / 60;
+
+    function loop(tiempoActual) {
+      requestAnimationFrame(loop);
+      const delta = tiempoActual - ultimoTiempo;
+      if (delta >= intervaloFPS) {
+        ultimoTiempo = tiempoActual - (delta % intervaloFPS);
+        actualizar();
+        dibujar();
+      }
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
